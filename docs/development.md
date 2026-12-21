@@ -40,19 +40,12 @@ stderr. Preparation reports the selected identity, build-system backend,
 dependency provider, and authoritative output directory. Successful preparation
 does not verify a native build or test run; run the CMake workflow separately.
 
-The current Python lock selects CMake 4.4.4, which is too old for this project.
-Until a compatible CMake is available in the Python package and the lock is
-updated, install [CMake 4.5](https://cmake.org/download/) separately and point
-`CMAKE_BINARY` at its executable before running setup. This manual prerequisite
-means setup is not yet fully one-click.
+The native dependency group installs a compatible CMake. Set `CMAKE_BINARY`
+only if you want CPPython to use a different compatible installation.
 
 === "Windows"
 
     ```powershell
-    # Select the installed CMake 4.5 executable for CPPython
-    $env:CMAKE_BINARY = 'C:\Program Files\CMake\bin\cmake.exe'
-    & $env:CMAKE_BINARY --version
-
     # Clone the repository
     git clone https://github.com/Behemyth/periapsis.git
     cd periapsis
@@ -64,10 +57,6 @@ means setup is not yet fully one-click.
 === "Linux/macOS"
 
     ```bash
-    # Select the installed CMake 4.5 executable for CPPython
-    export CMAKE_BINARY=/absolute/path/to/cmake
-    "$CMAKE_BINARY" --version
-
     # Clone the repository
     git clone https://github.com/Behemyth/periapsis.git
     cd periapsis
@@ -89,8 +78,7 @@ cmake_binary = "C:/Program Files/CMake/bin/cmake.exe"
 ```
 
 Use the path to your own executable. If both overrides are set, they must
-identify the same executable. Once the Python lock provides a compatible CMake,
-remove the override to use that packaged version.
+identify the same executable.
 
 ## Building with CMake
 
@@ -103,13 +91,14 @@ executable selected by an IDE or by a plain `cmake` command. For example, in
 PowerShell:
 
 ```powershell
-& $env:CMAKE_BINARY --list-presets=all
-& $env:CMAKE_BINARY --workflow --preset windows-x64-msvc
+pdm run cmake --list-presets=all
+pdm run cmake --workflow --preset development
 ```
 
-The identity workflow builds and tests Debug, Development, and Release.
-Single-config presets append the configuration, such as
-`windows-x64-msvc-development`, and work with Visual Studio Open Folder and
+The `development`, `debug`, and `release` workflows each configure, build, and
+test one configuration. For Windows or Linux ARM64, select
+`arm64-development`, `arm64-debug`, or `arm64-release` after preparing that
+identity. The presets work with Visual Studio Open Folder and
 VS Code CMake Tools. Visual Studio or the terminal must have a matching C++
 compiler environment on `PATH`. Re-run `pdm run prepare` after changing the
 identity or native dependency declarations.
@@ -132,9 +121,8 @@ still updates its normal CI checks. Fast checks and identity preflight run
 concurrently; native lanes start once preflight succeeds. The required result
 still needs every stage and lane to pass.
 
-Each lane builds and tests its multi-config tree, then configures every
-single-config preset without building a duplicate tree. The CI adapter executes
-the committed workflow steps, collects independent build/test failures, and
+Each lane builds and tests each configuration in its own tree. The CI adapter
+executes the committed workflows, collects independent build/test failures, and
 continues later configurations when possible. A CI-only CMake presets file
 keeps tests quiet and writes JUnit results without changing local presets.
 
@@ -148,10 +136,11 @@ Hosted Windows lanes use a temporary ReFS Dev Drive for the copied checkout,
 Conan home, and build trees. This setup affects only the hosted runner, never
 the developer's local drive.
 
-Users and agents can request an additional single-identity run through GitHub
+Users and agents can request an additional full or single-identity run through GitHub
 Actions' **Run workflow** option or the GitHub CLI:
 
 ```shell
+gh workflow run native-check.yml --repo Behemyth/periapsis --ref YOUR_BRANCH -f identity=all
 gh workflow run native-check.yml --repo Behemyth/periapsis --ref YOUR_BRANCH -f identity=windows-x64-msvc
 ```
 
@@ -160,8 +149,8 @@ workflow. The same command works for `Behemyth/cppython` with its declared
 identities. Manual runs use a separate, non-required result and do not replace
 the full pull-request checks.
 
-Pull-request and merge-queue runs restore the shared Conan package cache but
-never save it. Once this workflow is on `development`, warm the cache for an
+Pull-request and manual runs can save their branch's Conan package cache;
+merge-queue runs only restore it. Once this workflow is on `development`, warm the cache for an
 identity by running the same command with `--ref development`; only a
 successful manual run on the default branch saves.
 
