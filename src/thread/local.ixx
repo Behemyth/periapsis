@@ -1,6 +1,7 @@
 export module synodic.periapsis:thread.local;
 
 import std;
+import synodic.instrumentation;
 
 export namespace peri
 {
@@ -151,6 +152,12 @@ export namespace peri
 			if (it == map.end()) [[unlikely]]
 			{
 				it = map.emplace(key, self.factory_()).first;
+				auto& value = it->second;
+				instrumentation::Emit<instrumentation::Signal::marker>([]
+				{
+					return instrumentation::Event{.name = "periapsis.thread_local.initialized"};
+				});
+				return (value);
 			}
 
 			return (it->second);

@@ -14,6 +14,34 @@ option(BUILD_TESTING "Build the tests verifying GTest functionality" ON)
 add_library(periapsis STATIC)
 add_library(synodic::periapsis ALIAS periapsis)
 
+set(PERIAPSIS_INSTRUMENTATION "AUTO" CACHE STRING "Instrumentation policy: AUTO, ON, or OFF")
+set_property(CACHE PERIAPSIS_INSTRUMENTATION PROPERTY STRINGS AUTO ON OFF)
+if(PERIAPSIS_INSTRUMENTATION STREQUAL "AUTO")
+	if(CMAKE_CONFIGURATION_TYPES)
+		message(FATAL_ERROR "Set PERIAPSIS_INSTRUMENTATION to ON or OFF for a multi-config build.")
+	elseif(CMAKE_BUILD_TYPE MATCHES "^(Debug|Development)$")
+		set(PERIAPSIS_INSTRUMENTATION_VALUE true)
+	else()
+		set(PERIAPSIS_INSTRUMENTATION_VALUE false)
+	endif()
+elseif(PERIAPSIS_INSTRUMENTATION STREQUAL "ON")
+	set(PERIAPSIS_INSTRUMENTATION_VALUE true)
+elseif(PERIAPSIS_INSTRUMENTATION STREQUAL "OFF")
+	set(PERIAPSIS_INSTRUMENTATION_VALUE false)
+else()
+	message(FATAL_ERROR "PERIAPSIS_INSTRUMENTATION must be AUTO, ON, or OFF.")
+endif()
+
+configure_file(src/instrumentation.ixx.in instrumentation.ixx @ONLY)
+add_library(instrumentation STATIC)
+add_library(synodic::instrumentation ALIAS instrumentation)
+target_compile_features(instrumentation PUBLIC cxx_std_23)
+target_sources(instrumentation PUBLIC FILE_SET CXX_MODULES BASE_DIRS "${CMAKE_CURRENT_BINARY_DIR}" FILES
+	"${CMAKE_CURRENT_BINARY_DIR}/instrumentation.ixx"
+)
+set_property(TARGET instrumentation PROPERTY INTERFACE_INSTRUMENTATION_POLICY "${PERIAPSIS_INSTRUMENTATION_VALUE}")
+set_property(TARGET instrumentation APPEND PROPERTY COMPATIBLE_INTERFACE_STRING INSTRUMENTATION_POLICY)
+
 set_target_properties(periapsis
 	PROPERTIES
 	LINKER_LANGUAGE CXX
@@ -25,7 +53,7 @@ set_target_properties(periapsis
 target_compile_features(periapsis PUBLIC cxx_std_23)
 
 # Link dependencies
-target_link_libraries(periapsis)
+target_link_libraries(periapsis PUBLIC synodic::instrumentation)
 
 add_subdirectory(
 	src
@@ -45,6 +73,7 @@ if(BUILD_TESTING AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 
 	find_package(GTest REQUIRED)
 	find_package(benchmark REQUIRED)
+	find_package(honesty CONFIG REQUIRED)
 	include(GoogleTest)
 
 	add_subdirectory(
@@ -69,7 +98,7 @@ configure_package_config_file(
 	INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/periapsis
 )
 
-install(TARGETS periapsis
+install(TARGETS periapsis instrumentation
 	EXPORT periapsisTargets
 	ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
 	LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

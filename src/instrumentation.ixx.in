@@ -1,0 +1,395 @@
+export module synodic.instrumentation;
+
+import std;
+
+export namespace peri::instrumentation
+{
+	inline constexpr bool enabled = @PERIAPSIS_INSTRUMENTATION_VALUE@;
+
+	enum class Signal
+	{
+		log,
+		marker,
+		scope,
+		counter,
+		gauge,
+		histogram,
+	};
+
+	enum class Level
+	{
+		trace,
+		debug,
+		info,
+		warning,
+		error,
+		critical,
+	};
+
+	using AttributeValue = std::variant<bool, std::int64_t, std::uint64_t, double, std::string>;
+
+	struct Attribute
+	{
+		std::string name;
+		AttributeValue value;
+	};
+
+	struct Event
+	{
+		Signal signal{};
+		std::string name;
+		Level level = Level::info;
+		std::string message;
+		double value = 0;
+		std::string unit;
+		std::vector<Attribute> attributes;
+		std::source_location location = std::source_location::current();
+		std::uint64_t parent_scope = 0;
+	};
+
+	class Backend
+	{
+	public:
+		virtual ~Backend() = default;
+		virtual void Record(const Event& event) = 0;
+		virtual std::uint64_t Begin(const Event& event) = 0;
+		virtual void End(std::uint64_t token) noexcept = 0;
+	};
+
+	using Handle = std::shared_ptr<Backend>;
+
+	class NativeHandle
+	{
+	public:
+		using RecordFunction = void (*)(void*, const Event&);
+		using BeginFunction = std::uint64_t (*)(void*, const Event&);
+		using EndFunction = void (*)(void*, std::uint64_t) noexcept;
+
+		NativeHandle(std::shared_ptr<void> owner, RecordFunction record, BeginFunction begin, EndFunction end) :
+			owner_(std::move(owner)), record_(record), begin_(begin), end_(end)
+		{
+			if (!owner_ || !record_ || !begin_ || !end_)
+				throw std::invalid_argument("A complete instrumentation binding is required.");
+		}
+
+		void Record(const Event& event) const { record_(owner_.get(), event); }
+		std::uint64_t Begin(const Event& event) const { return begin_(owner_.get(), event); }
+		void End(std::uint64_t token) const noexcept { end_(owner_.get(), token); }
+
+	private:
+		std::shared_ptr<void> owner_;
+		RecordFunction record_;
+		BeginFunction begin_;
+		EndFunction end_;
+	};
+
+	template<typename... Args>
+	Event FormattedLog(std::string_view name, Level level, std::format_string<Args...> format, Args&&... args)
+	{
+		return Event{
+			.name = std::string(name),
+			.level = level,
+			.message = std::format(format, std::forward<Args>(args)...),
+		};
+	}
+
+	template<typename Collector, bool Active>
+	class BoundScope;
+
+	template<typename Collector>
+	class Writer
+	{
+	public:
+		explicit Writer(const std::shared_ptr<Collector>& collector)
+		{
+			if constexpr (enabled)
+			{
+				if (!collector)
+					throw std::invalid_argument("An instrumentation collector is required.");
+				collector_ = collector;
+			}
+		}
+
+		template<typename Factory>
+		void Counter(Factory&& makeEvent, std::source_location location = std::source_location::current()) const
+		{
+			Write<Signal::counter>(std::forward<Factory>(makeEvent), location);
+		}
+
+		template<typename Factory>
+		void Gauge(Factory&& makeEvent, std::source_location location = std::source_location::current()) const
+		{
+			Write<Signal::gauge>(std::forward<Factory>(makeEvent), location);
+		}
+
+		template<typename Factory>
+		void Histogram(Factory&& makeEvent, std::source_location location = std::source_location::current()) const
+		{
+			Write<Signal::histogram>(std::forward<Factory>(makeEvent), location);
+		}
+
+		template<typename Factory>
+		void Log(Factory&& makeEvent, std::source_location location = std::source_location::current()) const
+		{
+			Write<Signal::log>(std::forward<Factory>(makeEvent), location);
+		}
+
+		template<typename Factory>
+		void Marker(Factory&& makeEvent, std::source_location location = std::source_location::current()) const
+		{
+			Write<Signal::marker>(std::forward<Factory>(makeEvent), location);
+		}
+
+		template<typename Factory>
+		[[nodiscard]] auto Scope(Factory&& makeEvent, std::source_location location = std::source_location::current()) const
+		{
+			if constexpr (enabled)
+				return BoundScope<Collector, enabled>(collector_, std::forward<Factory>(makeEvent), location);
+			else
+				return BoundScope<Collector, enabled>();
+		}
+
+	private:
+		template<Signal Kind, typename Factory>
+		void Write(Factory&& makeEvent, std::source_location location) const
+		{
+			if constexpr (enabled)
+			{
+				Event event = std::forward<Factory>(makeEvent)();
+				event.signal = Kind;
+				event.location = location;
+				if constexpr (Kind == Signal::counter)
+				{
+					if (!std::isfinite(event.value) || event.value < 0)
+						throw std::invalid_argument("Counter increments must be finite and nonnegative.");
+					collector_->Counter(event);
+				}
+				else if constexpr (Kind == Signal::gauge)
+					collector_->Gauge(event);
+				else if constexpr (Kind == Signal::histogram)
+					collector_->Histogram(event);
+				else if constexpr (Kind == Signal::log)
+					collector_->Log(event);
+				else
+					collector_->Marker(event);
+			}
+		}
+
+		[[no_unique_address]] std::conditional_t<enabled, std::shared_ptr<Collector>, std::monostate> collector_;
+	};
+}
+
+namespace peri::instrumentation::detail
+{
+	std::atomic<std::shared_ptr<const NativeHandle>>& DefaultSlot()
+	{
+		static std::atomic<std::shared_ptr<const NativeHandle>> backend;
+		return backend;
+	}
+
+	struct Empty {};
+
+	inline std::shared_ptr<const NativeHandle> AdaptDefault(std::shared_ptr<const NativeHandle> backend)
+	{
+		return backend;
+	}
+
+	template<typename T>
+		requires requires(T& backend, const Event& event, std::uint64_t token) {
+			{ backend.Record(event) } -> std::same_as<void>;
+			{ backend.Begin(event) } -> std::same_as<std::uint64_t>;
+			{ backend.End(token) } noexcept -> std::same_as<void>;
+		}
+	std::shared_ptr<const NativeHandle> AdaptDefault(std::shared_ptr<T> backend)
+	{
+		if (!backend)
+			return {};
+		return std::make_shared<const NativeHandle>(
+			std::move(backend),
+			[](void* object, const Event& event) { static_cast<T*>(object)->Record(event); },
+			[](void* object, const Event& event) { return static_cast<T*>(object)->Begin(event); },
+			[](void* object, std::uint64_t token) noexcept { static_cast<T*>(object)->End(token); });
+	}
+
+	template<Signal Kind, typename HandleFactory, typename EventFactory>
+	void Emit(HandleFactory&& getHandle, EventFactory&& makeEvent, std::source_location location)
+	{
+		if constexpr (enabled)
+		{
+			auto handle = std::forward<HandleFactory>(getHandle)();
+			if (handle)
+			{
+				Event event = std::forward<EventFactory>(makeEvent)();
+				event.signal = Kind;
+				event.location = location;
+				if constexpr (Kind == Signal::counter)
+				{
+					if (!std::isfinite(event.value) || event.value < 0)
+						throw std::invalid_argument("Counter increments must be finite and nonnegative.");
+				}
+				handle->Record(event);
+			}
+		}
+	}
+}
+
+export namespace peri::instrumentation
+{
+	template<typename Collector, bool Active>
+	class BoundScope
+	{
+	public:
+		BoundScope() = default;
+
+		template<typename Factory>
+		BoundScope(const std::shared_ptr<Collector>& collector, Factory&& makeEvent, std::source_location location)
+		{
+			if constexpr (Active)
+			{
+				static_assert(noexcept(std::declval<Collector&>().End(std::uint64_t{})),
+					"Instrumentation scope completion must be noexcept.");
+				collector_ = collector;
+				if (collector_)
+				{
+					Event event = std::forward<Factory>(makeEvent)();
+					event.signal = Signal::scope;
+					event.location = location;
+					token_ = collector_->Begin(event);
+				}
+			}
+		}
+
+		BoundScope(const BoundScope&) = delete;
+		BoundScope& operator=(const BoundScope&) = delete;
+		BoundScope& operator=(BoundScope&&) = delete;
+		BoundScope(BoundScope&& other) noexcept
+		{
+			if constexpr (Active)
+			{
+				collector_ = std::move(other.collector_);
+				token_ = other.token_;
+			}
+		}
+		~BoundScope() noexcept
+		{
+			if constexpr (Active)
+				if (collector_)
+					collector_->End(token_);
+		}
+
+		std::uint64_t Token() const noexcept
+		{
+			if constexpr (Active)
+				return token_;
+			return 0;
+		}
+
+	private:
+		[[no_unique_address]] std::conditional_t<Active, std::shared_ptr<Collector>, detail::Empty> collector_;
+		[[no_unique_address]] std::conditional_t<Active, std::uint64_t, detail::Empty> token_;
+	};
+
+	inline std::shared_ptr<const NativeHandle> DefaultBackend() noexcept
+	{
+		if constexpr (enabled)
+			return detail::DefaultSlot().load();
+		return {};
+	}
+
+	template<typename Factory>
+	void SetDefault(Factory&& getHandle)
+	{
+		if constexpr (enabled)
+			detail::DefaultSlot().store(detail::AdaptDefault(std::forward<Factory>(getHandle)()));
+	}
+
+	template<Signal Kind, typename HandleFactory, typename EventFactory>
+		requires (Kind != Signal::scope)
+	void EmitWith(
+		HandleFactory&& getHandle, EventFactory&& makeEvent,
+		std::source_location location = std::source_location::current())
+	{
+		detail::Emit<Kind>(std::forward<HandleFactory>(getHandle), std::forward<EventFactory>(makeEvent), location);
+	}
+
+	template<Signal Kind, typename EventFactory>
+		requires (Kind != Signal::scope)
+	void Emit(EventFactory&& makeEvent, std::source_location location = std::source_location::current())
+	{
+		detail::Emit<Kind>([] { return DefaultBackend(); }, std::forward<EventFactory>(makeEvent), location);
+	}
+
+	template<bool Active>
+	class BasicScope
+	{
+	public:
+		template<typename HandleFactory, typename EventFactory>
+		BasicScope(HandleFactory&& getHandle, EventFactory&& makeEvent, std::source_location location)
+		{
+			if constexpr (Active)
+			{
+				handle_ = std::forward<HandleFactory>(getHandle)();
+				if (handle_)
+				{
+					Event event = std::forward<EventFactory>(makeEvent)();
+					event.signal = Signal::scope;
+					event.location = location;
+					token_ = handle_->Begin(event);
+				}
+			}
+		}
+
+		BasicScope(const BasicScope&) = delete;
+		BasicScope& operator=(const BasicScope&) = delete;
+		BasicScope& operator=(BasicScope&&) = delete;
+
+		BasicScope(BasicScope&& other) noexcept
+		{
+			if constexpr (Active)
+			{
+				handle_ = std::move(other.handle_);
+				token_ = other.token_;
+			}
+		}
+
+		~BasicScope() noexcept
+		{
+			if constexpr (Active)
+			{
+				if (handle_)
+					handle_->End(token_);
+			}
+		}
+
+		std::uint64_t Token() const noexcept
+		{
+			if constexpr (Active)
+				return token_;
+			return 0;
+		}
+
+	private:
+		[[no_unique_address]] std::conditional_t<Active, Handle, detail::Empty> handle_;
+		[[no_unique_address]] std::conditional_t<Active, std::uint64_t, detail::Empty> token_;
+	};
+
+	using Scope = BasicScope<enabled>;
+
+	template<typename HandleFactory, typename EventFactory>
+	[[nodiscard]] Scope MakeScopeWith(
+		HandleFactory&& getHandle, EventFactory&& makeEvent,
+		std::source_location location = std::source_location::current())
+	{
+		return Scope(std::forward<HandleFactory>(getHandle), std::forward<EventFactory>(makeEvent), location);
+	}
+
+	template<typename EventFactory>
+	[[nodiscard]] auto MakeScope(
+		EventFactory&& makeEvent, std::source_location location = std::source_location::current())
+	{
+		if constexpr (enabled)
+			return BoundScope<const NativeHandle, enabled>(DefaultBackend(), std::forward<EventFactory>(makeEvent), location);
+		else
+			return BoundScope<const NativeHandle, enabled>();
+	}
+}

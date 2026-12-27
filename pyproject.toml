@@ -31,7 +31,7 @@ native = [
 dependencies = []
 
 [tool.cppython.dependency-groups]
-test = ['gtest==1.17.0', 'benchmark==1.9.5']
+test = ['gtest==1.17.0', 'benchmark==1.9.5', 'honesty>=0.0.0.dev']
 
 [tool.cppython.generators.cmake]
 minimum-version = "4.5.0rc1"

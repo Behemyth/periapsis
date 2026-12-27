@@ -36,6 +36,18 @@ add_subdirectory(
 	bench
 )
 
+add_subdirectory(
+	instrumentation
+)
+
+add_subdirectory(
+	honesty
+)
+
+if(COMMAND cppython_apply_test_runtime)
+	cppython_apply_test_runtime(tests)
+endif()
+
 gtest_discover_tests(tests)
 
 if(CMAKE_CONFIGURATION_TYPES)

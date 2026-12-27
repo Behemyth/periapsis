@@ -1,0 +1,14 @@
+add_executable(instrumentation_tests test_instrumentation.cpp)
+target_link_libraries(instrumentation_tests PRIVATE synodic::instrumentation synodic::periapsis)
+add_test(NAME instrumentation_tests COMMAND instrumentation_tests)
+
+add_executable(instrumentation_native_writer test_native_writer.cpp)
+target_link_libraries(instrumentation_native_writer PRIVATE synodic::instrumentation)
+add_test(NAME instrumentation_native_writer COMMAND instrumentation_native_writer)
+
+get_target_property(instrumentation_policy instrumentation INTERFACE_INSTRUMENTATION_POLICY)
+if(NOT instrumentation_policy)
+	add_executable(instrumentation_noop test_noop.cpp)
+	target_link_libraries(instrumentation_noop PRIVATE synodic::instrumentation)
+	add_test(NAME instrumentation_noop COMMAND instrumentation_noop)
+endif()

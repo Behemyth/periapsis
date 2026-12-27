@@ -7,18 +7,6 @@ add_subdirectory(
 )
 
 add_subdirectory(
-	math
-)
-
-add_subdirectory(
-	statistics
-)
-
-add_subdirectory(
-	string
-)
-
-add_subdirectory(
 	structure
 )
 
